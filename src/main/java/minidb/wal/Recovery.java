@@ -139,7 +139,7 @@ public final class Recovery {
                 Object[] before = decode(codec, r.before());
                 if (rowMatches(t, rid, before)) {
                     t.delete(rid);
-                    indexDelete(db, r.table(), before);
+                    indexDelete(db, r.table(), rid, before);
                     if (report != null) report.add(r.lsn(), r.txnId(), "REDO", "DELETE",
                             r.table(), r.pageId(), r.slot(), true, "重放删除 + 索引维护");
                 } else if (report != null) {
@@ -151,9 +151,9 @@ public final class Recovery {
                 Object[] before = decode(codec, r.before());
                 Object[] after = decode(codec, r.after());
                 if (rowMatches(t, rid, before)) {
-                    t.update(rid, after);
-                    indexDelete(db, r.table(), before);
-                    indexInsert(db, r.table(), rid, after);
+                    Rid newRid = t.update(rid, after);
+                    indexDelete(db, r.table(), rid, before);
+                    indexInsert(db, r.table(), newRid, after);
                     if (report != null) report.add(r.lsn(), r.txnId(), "REDO", "UPDATE",
                             r.table(), r.pageId(), r.slot(), true, "重放更新 + 索引维护");
                 } else if (report != null) {
@@ -189,7 +189,7 @@ public final class Recovery {
                 Object[] after = decode(codec, r.after());
                 if (rowMatches(t, rid, after)) {
                     t.delete(rid);
-                    indexDelete(db, r.table(), after);
+                    indexDelete(db, r.table(), rid, after);
                     if (report != null) report.add(r.lsn(), r.txnId(), "UNDO", "INSERT",
                             r.table(), r.pageId(), r.slot(), true, "撤销插入（删行 + 索引清理）");
                 } else if (report != null) {
@@ -214,7 +214,7 @@ public final class Recovery {
                 Object[] before = decode(codec, r.before());
                 if (rowMatches(t, rid, after)) {
                     Rid newRid = t.update(rid, before);
-                    indexDelete(db, r.table(), after);
+                    indexDelete(db, r.table(), rid, after);
                     indexInsert(db, r.table(), newRid, before);
                     if (report != null) report.add(r.lsn(), r.txnId(), "UNDO", "UPDATE",
                             r.table(), r.pageId(), r.slot(), true,
@@ -266,19 +266,19 @@ public final class Recovery {
             Table t = db.getTable(table);
             for (Database.IndexEntry ie : db.indexesFor(table)) {
                 int ci = t.schema().columnIndex(ie.meta().column());
-                minidb.storage.IndexKeys.insert(ie.tree(), ie.meta().keyType(), row[ci], rid);
+                minidb.storage.IndexKeys.insert(ie.tree(), ie.meta(), row[ci], rid);
             }
         } catch (MiniDbException ignored) {
             // 表已删除
         }
     }
 
-    static void indexDelete(Database db, String table, Object[] row) {
+    static void indexDelete(Database db, String table, Rid rid, Object[] row) {
         try {
             Table t = db.getTable(table);
             for (Database.IndexEntry ie : db.indexesFor(table)) {
                 int ci = t.schema().columnIndex(ie.meta().column());
-                minidb.storage.IndexKeys.delete(ie.tree(), ie.meta().keyType(), row[ci]);
+                minidb.storage.IndexKeys.delete(ie.tree(), ie.meta(), row[ci], rid);
             }
         } catch (MiniDbException ignored) {
             // 表已删除

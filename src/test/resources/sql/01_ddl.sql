@@ -82,10 +82,12 @@ CREATE TABLE cm (a INT);
 -- expect-error
 CREATE INDEX bad2 ON cm(no_col);
 
--- @case index-on-varchar-error
+-- @case index-on-varchar
 CREATE TABLE cv (s VARCHAR(5));
--- expect-error
-CREATE INDEX bad3 ON cv(s);
+INSERT INTO cv VALUES ('a'), ('b'), ('c');
+CREATE INDEX idx_cv_s ON cv(s);
+SELECT s FROM cv WHERE s = 'b';
+-- expect: b
 
 -- @case index-on-double-error
 CREATE TABLE cd (d DOUBLE);
@@ -96,13 +98,20 @@ CREATE INDEX bad4 ON cd(d);
 CREATE TABLE uq (a INT);
 INSERT INTO uq VALUES (1), (2), (1);
 -- expect-error
-CREATE INDEX uq_a ON uq(a);
+CREATE UNIQUE INDEX uq_a ON uq(a);
 
 -- @case unique-index-ok-on-distinct
 CREATE TABLE uq2 (a INT);
 INSERT INTO uq2 VALUES (1), (2), (3);
-CREATE INDEX uq2_a ON uq2(a);
+CREATE UNIQUE INDEX uq2_a ON uq2(a);
 SELECT COUNT(*) FROM uq2 WHERE a >= 2;
+-- expect: 2
+
+-- @case non-unique-index-allows-duplicates
+CREATE TABLE nuq (a INT);
+INSERT INTO nuq VALUES (1), (1), (2);
+CREATE INDEX nuq_a ON nuq(a);
+SELECT COUNT(*) FROM nuq WHERE a = 1;
 -- expect: 2
 
 -- @case long-identifiers

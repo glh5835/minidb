@@ -33,7 +33,7 @@ SQL 文本 --Lexer.tokenize()--> List<Token>（一次性切词，尾部补 EOF�
 | INSERT | `INSERT INTO t [(cols)] VALUES (...), (...)`（多行） |
 | UPDATE | `UPDATE t SET col=expr, ... [WHERE]` |
 | DELETE | `DELETE FROM t [WHERE]` |
-| CREATE | `CREATE TABLE [IF NOT EXISTS] t (col TYPE[(n)] [PRIMARY KEY], ...)`、`CREATE INDEX i ON t(col)` |
+| CREATE | `CREATE TABLE [IF NOT EXISTS] t (col TYPE[(n)] [PRIMARY KEY], ...)`、`CREATE [UNIQUE] INDEX i ON t(col)`（默认非唯一） |
 | DROP | `DROP TABLE t` / `DROP INDEX i` |
 | 事务 | `BEGIN` / `COMMIT` / `ROLLBACK` |
 

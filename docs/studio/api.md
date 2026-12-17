@@ -69,7 +69,7 @@ SQL 文本的 BEGIN/COMMIT/ROLLBACK 与事务按钮共用会话事务。显式�
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | /indexes | 全部索引（含 stats：树高/节点/利用率/键数） |
-| POST | /indexes | `{name, table, column}`（唯一索引；重复数据建索引失败） |
+| POST | /indexes | `{name, table, column, unique?}`（默认非唯一；`unique=true` 时重复数据建索引失败） |
 | DELETE | /indexes/{name} | 删除 |
 | GET | /indexes/{name}/btree | 只读 B+ 树快照（root/height/nodes[{pageId,kind,keys,children,next,prev,rids,usedBytes}]） |
 

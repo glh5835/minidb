@@ -70,8 +70,8 @@ REPL 同时保留阶段 1 的存储层白盒命令（`.open/.create/.insert/.sca
 
 ```sql
 CREATE TABLE [IF NOT EXISTS] t (id INT PRIMARY KEY, name VARCHAR(20), score DOUBLE);
-CREATE INDEX idx ON t(id);                       -- INT/BIGINT/VARCHAR(≤255) 单列唯一索引
-CREATE INDEX idx2 ON t(name);                    -- VARCHAR 索引：等值/范围/前缀走索引
+CREATE UNIQUE INDEX idx ON t(id);                -- 唯一索引（重复键拒绝；VARCHAR≤255 字节）
+CREATE INDEX idx2 ON t(name);                    -- 非唯一索引（默认；VARCHAR≤246 字节；等值/范围走索引）
 INSERT INTO t VALUES (1,'a',1.5), (2,'b',2.5);    -- 支持列清单与多行
 UPDATE t SET score = score + 1 WHERE id = 1;
 DELETE FROM t WHERE name LIKE 'a%';
@@ -135,13 +135,13 @@ BEGIN; ... COMMIT; / ROLLBACK;                    -- 显式事务
   - 删除：低于最小键数先向左右兄弟**借位**（旋转，父分隔键同步更新），借不到则**合并**（分隔键下坠），父递归处理，空内部根自动降级。
   - 叶节点双向链表 → 等值查找 / 有序全扫描 / **开闭边界可选的范围扫描**。
   - 统计接口：树高、内部/叶节点数、叶平均利用率、总键数；另有 `validate()` 结构不变量校验（键有序、子树边界、叶链双向一致）。
-- **Database.createIndex / dropIndex**：对现有数据全表扫描建唯一索引（INT/BIGINT 列），索引根页登记进 Catalog 持久化；dropIndex/dropTable 释放整棵树节点页。
+- **Database.createIndex / dropIndex**：对现有数据全表扫描建 `CREATE [UNIQUE] INDEX`（INT/BIGINT/VARCHAR；唯一索引沿用 value 单键，非唯一索引用 `(value, RID)` 复合键），索引根页登记进 Catalog 持久化；dropIndex/dropTable 释放整棵树节点页。
 - **验证**：**随机插入 10 万 key 与 java.util.TreeMap 逐条比对**（等值查找、全序扫描、20 组随机范围扫描与 subMap 完全一致）；**随机删除 5 万 key 后再比对一次**；重开文件持久化验证；8 页小缓冲池下 3000 键压力正确性；坏页类型故障注入。
 
 ## 测试
 
 ```bash
-mvn test    # 369 项全绿（内核 350 + Studio Web 层 19）
+mvn test    # 381 项全绿（内核 362 + Studio Web 层 19）
 ```
 
 覆盖：字节编解码边界、磁盘 IO 故障、缓冲池 LRU/pin/脏页/日志临界区、位图链跨页、定长/变长表边界（VARCHAR 超长、空洞压缩、页回收）、目录溢出、B+ 树 long/String 双门面各 10 万键对拍 TreeMap（含删 5 万再对拍、CJK/前缀键）、词法/语法 40 项结构断言、执行器 60 项（含 Hash Join 语义 8 项）+ 200 条端到端 SQL 脚本、锁/隔离/恢复/WAL 36 项（含 steal 淘汰、no-force redo、迁移 UPDATE 双向、WAL 往返与残缺尾自愈、随机截断断电、20 线程转账守恒）、JDBC 35 项。

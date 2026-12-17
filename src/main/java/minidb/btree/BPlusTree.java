@@ -34,6 +34,17 @@ public final class BPlusTree {
     private final BufferPool pool;
     private int root;
     private int height;
+    /** 根页变化回调（Catalog 持久化 rootPage 用；根分裂/降级时触发）。 */
+    private java.util.function.IntConsumer rootListener;
+
+    public void setRootListener(java.util.function.IntConsumer listener) {
+        this.rootListener = listener;
+    }
+
+    private void notifyRootChanged() {
+        java.util.function.IntConsumer l = rootListener;
+        if (l != null) l.accept(root);
+    }
 
     /** rootPage=0 表示创建新树（自动分配根叶页）。 */
     public BPlusTree(StorageEngine engine, int rootPage) {
@@ -211,6 +222,7 @@ public final class BPlusTree {
             }
             root = newRoot;
             height++;
+            notifyRootChanged();
         }
         return inserted[0];
     }
@@ -371,18 +383,21 @@ public final class BPlusTree {
     }
 
     private void demoteRootIfNeeded() {
+        boolean changed = false;
         while (true) {
             BTreeNode r = BTreeNode.pin(pool, root);
             boolean leaf = r.isLeaf();
             int nk = r.numKeys();
             int onlyChild = nk == 0 && !leaf ? r.child(0) : 0;
             r.unpin(false);
-            if (leaf || nk > 0) return;
+            if (leaf || nk > 0) break;
             int oldRoot = root;
             root = onlyChild;
             height--;
             engine.freePage(oldRoot); // 空内部根页归还引擎（pin 已释放）
+            changed = true;
         }
+        if (changed) notifyRootChanged();
     }
 
     /** 调用约定：持有 nodeId 的 pin 直至返回；removed[0] 后沿途检查孩子 underflow。 */
@@ -642,18 +657,22 @@ public final class BPlusTree {
      * 逐节点 pin 读取（经缓冲池，走真实页数据），不修改任何状态。
      */
     public TreeSnapshot snapshot(String keyType) {
-        List<NodeSnapshot> nodes = new ArrayList<>();
-        collectSnapshot(root, keyType, nodes);
-        return new TreeSnapshot(root, height,
-                IndexMeta.KEY_STRING.equals(keyType) ? 1 : 0, nodes);
+        return snapshot(keyType, true);
     }
 
-    private void collectSnapshot(int pageId, String keyType, List<NodeSnapshot> out) {
+    public TreeSnapshot snapshot(String keyType, boolean unique) {
+        List<NodeSnapshot> nodes = new ArrayList<>();
+        collectSnapshot(root, keyType, unique, nodes);
+        return new TreeSnapshot(root, height,
+                IndexMeta.isStringKey(keyType) ? 1 : 0, nodes);
+    }
+
+    private void collectSnapshot(int pageId, String keyType, boolean unique, List<NodeSnapshot> out) {
         BTreeNode n = BTreeNode.pin(pool, pageId);
         try {
             int nk = n.numKeys();
             java.util.List<String> keys = new ArrayList<>(nk);
-            for (int i = 0; i < nk; i++) keys.add(decodeKey(n.key(i), keyType));
+            for (int i = 0; i < nk; i++) keys.add(decodeKey(n.key(i), keyType, unique));
             java.util.List<Integer> children = null;
             java.util.List<String> rids = null;
             if (n.isLeaf()) {
@@ -667,17 +686,43 @@ public final class BPlusTree {
                     keys, children, n.next(), n.prev(), rids,
                     n.usedPageBytes(), Page.SIZE));
             if (!n.isLeaf())
-                for (int i = 0; i <= nk; i++) collectSnapshot(n.child(i), keyType, out);
+                for (int i = 0; i <= nk; i++) collectSnapshot(n.child(i), keyType, unique, out);
         } finally {
             n.unpin(false);
         }
     }
 
-    /** 树键字节 → 显示文本：LONG 解码为数值，STRING 按 UTF-8。 */
+    /** 树键字节 → 显示文本：LONG 解码为数值，STRING 按 UTF-8；复合键显示为 值@(page,slot)。 */
     public static String decodeKey(byte[] stored, String keyType) {
-        if (IndexMeta.KEY_STRING.equals(keyType))
+        return decodeKey(stored, keyType, true);
+    }
+
+    public static String decodeKey(byte[] stored, String keyType, boolean unique) {
+        if (unique) {
+            if (IndexMeta.isStringKey(keyType))
+                return new String(stored, StandardCharsets.UTF_8);
+            return String.valueOf(decodeLong(stored));
+        }
+        if (IndexMeta.isStringKey(keyType)) {
+            if (stored.length >= 9) {
+                int sep = stored.length - 9;
+                if (stored[sep] == 0) {
+                    long packed = decodeLong(java.util.Arrays.copyOfRange(stored, sep + 1, stored.length));
+                    return new String(stored, 0, sep, StandardCharsets.UTF_8) + "@" + ridText(packed);
+                }
+            }
             return new String(stored, StandardCharsets.UTF_8);
+        }
+        if (stored.length >= 16) {
+            long value = decodeLong(stored);
+            long packed = decodeLong(java.util.Arrays.copyOfRange(stored, 8, 16));
+            return value + "@" + ridText(packed);
+        }
         return String.valueOf(decodeLong(stored));
+    }
+
+    private static String ridText(long packed) {
+        return "(" + (packed >>> 32) + "," + (packed & 0xFFFFFFFFL) + ")";
     }
 
     /** 释放整棵树的所有节点页（drop 索引用）。调用后本树不可再使用。 */

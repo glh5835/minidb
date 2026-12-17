@@ -30,6 +30,7 @@ public final class AstJson {
             Map<String, Object> m = base("CreateIndex", c.index());
             m.put("table", c.table());
             m.put("column", c.column());
+            m.put("unique", c.unique());
             return m;
         }
         if (stmt instanceof Ast.DropIndexStmt d) return base("DropIndex", d.index());

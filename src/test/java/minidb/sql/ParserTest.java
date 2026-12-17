@@ -50,6 +50,10 @@ class ParserTest {
         assertEquals("i1", c.index());
         assertEquals("emp", c.table());
         assertEquals("id", c.column());
+        assertFalse(c.unique(), "CREATE INDEX 默认非唯一");
+        Ast.CreateIndexStmt u = (Ast.CreateIndexStmt) parse("CREATE UNIQUE INDEX i2 ON emp(id)");
+        assertEquals("i2", u.index());
+        assertTrue(u.unique());
     }
 
     @Test

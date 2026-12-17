@@ -86,7 +86,7 @@ public final class Ast {
 
     public record DropTableStmt(String table) {}
 
-    public record CreateIndexStmt(String index, String table, String column) {}
+    public record CreateIndexStmt(String index, String table, String column, boolean unique) {}
 
     public record DropIndexStmt(String index) {}
 

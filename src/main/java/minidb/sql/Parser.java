@@ -207,6 +207,7 @@ public final class Parser {
             expect(Token.Type.RPAREN);
             return new Ast.CreateTableStmt(table, cols, ifNotExists);
         }
+        boolean unique = accept(Token.Type.UNIQUE);
         expect(Token.Type.INDEX);
         String index = identifier();
         expect(Token.Type.ON);
@@ -214,7 +215,7 @@ public final class Parser {
         expect(Token.Type.LPAREN);
         String column = identifier();
         expect(Token.Type.RPAREN);
-        return new Ast.CreateIndexStmt(index, table, column);
+        return new Ast.CreateIndexStmt(index, table, column, unique);
     }
 
     private String typeToken() {

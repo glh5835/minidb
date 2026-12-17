@@ -391,7 +391,7 @@ class ExecutorSqlTest {
     @Test
     void duplicateKeyRejectedOnUniqueIndex() {
         setupEmpDept();
-        assertThrows(MiniDbException.class, () -> q("CREATE INDEX idx_dept ON emp(dept)"));
+        assertThrows(MiniDbException.class, () -> q("CREATE UNIQUE INDEX idx_dept ON emp(dept)"));
     }
 
     // ---------- 持久化 ----------

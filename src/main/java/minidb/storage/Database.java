@@ -31,7 +31,10 @@ public final class Database implements AutoCloseable {
         for (Catalog.Entry e : catalog.load()) {
             tables.put(e.name(), new TableEntry(e, openTable(engine, e)));
             for (IndexMeta im : e.indexes()) {
-                indexes.put(im.name(), new IndexEntry(e.name(), im, new BPlusTree(engine, im.rootPage())));
+                BPlusTree tree = new BPlusTree(engine, im.rootPage());
+                IndexEntry entry = new IndexEntry(e.name(), im, tree);
+                tree.setRootListener(newRoot -> indexRootChanged(e.name(), im.name(), newRoot));
+                indexes.put(im.name(), entry);
             }
         }
         this.wal = new minidb.wal.WalLog(walPath(file));
@@ -149,6 +152,7 @@ public final class Database implements AutoCloseable {
             throw new MiniDbException(MiniDbException.Code.CATALOG, "表不存在: " + name);
         // 先释放该表索引的 B+ 树页
         for (IndexEntry ie : indexesFor(name)) {
+            ie.tree().setRootListener(null);
             ie.tree().drop();
             indexes.remove(ie.meta().name());
         }
@@ -166,14 +170,20 @@ public final class Database implements AutoCloseable {
 
     // ---------- 索引 ----------
 
-    /** 建索引：对现有数据全表扫描构建 B+ 树（唯一索引），并登记到目录持久化。 */
+    /** 建索引：对现有数据全表扫描构建 B+ 树，并登记到目录持久化。 */
     private String findIndexName(String indexName) {
         for (String k : indexes.keySet())
             if (k.equalsIgnoreCase(indexName)) return k;
         return null;
     }
 
+    /** Java 内部 API 兼容：3 参数默认建唯一索引（SQL 路径显式传 unique，默认非唯一）。 */
     public synchronized IndexEntry createIndex(String indexName, String tableName, String columnName) {
+        return createIndex(indexName, tableName, columnName, true);
+    }
+
+    public synchronized IndexEntry createIndex(String indexName, String tableName, String columnName,
+                                               boolean unique) {
         if (findIndexName(indexName) != null)
             throw new MiniDbException(MiniDbException.Code.CATALOG, "索引已存在: " + indexName);
         String tkey = findTableName(tableName);
@@ -188,24 +198,35 @@ public final class Database implements AutoCloseable {
         boolean strKey = col.type() == ColumnType.VARCHAR;
         if (!strKey && col.type() != ColumnType.INT && col.type() != ColumnType.BIGINT)
             throw new MiniDbException(MiniDbException.Code.SCHEMA,
-                    "索引列仅支持 INT/BIGINT/VARCHAR(n≤" + BPlusTree.MAX_KEY_BYTES + "): " + columnName);
-        if (strKey && (col.maxLength() <= 0 || col.maxLength() > BPlusTree.MAX_KEY_BYTES))
-            throw new MiniDbException(MiniDbException.Code.SCHEMA,
-                    "VARCHAR 索引键需 ≤" + BPlusTree.MAX_KEY_BYTES + " 字节: " + columnName
-                            + "(" + col.maxLength() + ")");
+                    "索引列仅支持 INT/BIGINT/VARCHAR: " + columnName);
+        if (strKey) {
+            int maxBytes = IndexKeys.maxStringValueBytes(unique);
+            if (col.maxLength() <= 0 || col.maxLength() > maxBytes)
+                throw new MiniDbException(MiniDbException.Code.SCHEMA,
+                        "VARCHAR 索引键需 ≤" + maxBytes + " 字节: " + columnName
+                                + "(" + col.maxLength() + ")");
+        }
         String keyType = strKey ? IndexMeta.KEY_STRING : IndexMeta.KEY_LONG;
         BPlusTree tree = new BPlusTree(engine, 0);
-        for (var it = te.table().scan(); it.hasNext(); ) {
-            Row r = it.next();
-            Object v = r.values()[ci];
-            Object key = IndexKeys.encode(keyType, v);
-            if (key == null) continue; // NULL 不入索引
-            if (!IndexKeys.insert(tree, keyType, v, r.rid()))
-                throw new MiniDbException(MiniDbException.Code.EXEC,
-                        "列 " + columnName + " 存在重复值 " + key + "，无法建唯一索引");
+        // 构建期间根页可能分裂变化，元数据在构建完成后再取最终 rootPage
+        IndexMeta buildMeta = new IndexMeta(indexName, columnName, 0, keyType, unique);
+        try {
+            for (var it = te.table().scan(); it.hasNext(); ) {
+                Row r = it.next();
+                Object v = r.values()[ci];
+                if (v == null) continue; // NULL 不入索引
+                IndexKeys.validate(buildMeta, v);
+                if (!IndexKeys.insert(tree, buildMeta, v, r.rid()) && unique)
+                    throw new MiniDbException(MiniDbException.Code.EXEC,
+                            "列 " + columnName + " 存在重复值 " + v + "，无法建唯一索引");
+            }
+        } catch (RuntimeException e) {
+            tree.drop(); // 失败时回收半成品索引页
+            throw e;
         }
-        IndexEntry entry = new IndexEntry(tableName,
-                new IndexMeta(indexName, columnName, tree.rootPage(), keyType), tree);
+        IndexMeta meta = new IndexMeta(indexName, columnName, tree.rootPage(), keyType, unique);
+        IndexEntry entry = new IndexEntry(tableName, meta, tree);
+        tree.setRootListener(newRoot -> indexRootChanged(tableName, indexName, newRoot));
         indexes.put(indexName, entry);
         // 更新该表的目录条目
         TableEntry updated = new TableEntry(new Catalog.Entry(tableName, te.meta().schema(),
@@ -216,12 +237,35 @@ public final class Database implements AutoCloseable {
         return entry;
     }
 
+    /** B+ 树根分裂/降级：同步 IndexMeta.rootPage 到目录并落盘，避免重开后只看到旧根半棵树。 */
+    private synchronized void indexRootChanged(String tableName, String indexName, int newRoot) {
+        String key = findIndexName(indexName);
+        if (key == null) return;
+        IndexEntry ie = indexes.get(key);
+        if (ie == null || ie.meta().rootPage() == newRoot) return;
+        IndexMeta newMeta = new IndexMeta(ie.meta().name(), ie.meta().column(), newRoot,
+                ie.meta().keyType(), ie.meta().unique());
+        indexes.put(key, new IndexEntry(ie.tableName(), newMeta, ie.tree()));
+        String tkey = findTableName(ie.tableName());
+        if (tkey != null) {
+            TableEntry te = tables.get(tkey);
+            List<IndexMeta> metas = new ArrayList<>();
+            for (IndexMeta m : te.meta().indexes())
+                metas.add(m.name().equalsIgnoreCase(ie.meta().name()) ? newMeta : m);
+            tables.put(tkey, new TableEntry(new Catalog.Entry(te.meta().name(), te.meta().schema(),
+                    te.meta().firstPage(), metas), te.table()));
+        }
+        persistCatalog();
+        engine.flush();
+    }
+
     public synchronized void dropIndex(String indexName) {
         String key = findIndexName(indexName);
         IndexEntry ie = key == null ? null : indexes.remove(key);
         if (ie == null)
             throw new MiniDbException(MiniDbException.Code.CATALOG, "索引不存在: " + indexName);
         // 释放 B+ 树所有节点页
+        ie.tree().setRootListener(null);
         ie.tree().drop();
         TableEntry te = tables.get(ie.tableName());
         List<IndexMeta> remaining = new ArrayList<>();

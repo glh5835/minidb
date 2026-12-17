@@ -131,8 +131,8 @@ export const api = {
 
   // 索引
   indexes: () => call<IndexInfo[]>('GET', '/indexes'),
-  createIndex: (name: string, table: string, column: string) =>
-    runSchemaChange('POST', '/indexes', '创建索引失败。', { name, table, column }),
+  createIndex: (name: string, table: string, column: string, unique = false) =>
+    runSchemaChange('POST', '/indexes', '创建索引失败。', { name, table, column, unique }),
   dropIndex: (name: string) => runSchemaChange('DELETE', `/indexes/${encodeURIComponent(name)}`, '删除索引失败。'),
   btree: (name: string) => call<BTreeSnapshot>('GET', `/indexes/${encodeURIComponent(name)}/btree`),
 

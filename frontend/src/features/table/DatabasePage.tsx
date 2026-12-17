@@ -490,7 +490,7 @@ function IndexView({ table }: { table: TableInfo }) {
             <thead><tr><th scope="col">索引</th><th scope="col">列</th><th scope="col">键类型</th><th scope="col">唯一</th></tr></thead>
             <tbody>
               {table.indexes.map((index) => (
-                <tr key={index.name}><td className="mono">{index.name}</td><td>{index.column}</td><td>{index.keyType}</td><td>是</td></tr>
+                <tr key={index.name}><td className="mono">{index.name}</td><td>{index.column}</td><td>{index.keyType}</td><td>{index.unique ? '是' : '否'}</td></tr>
               ))}
             </tbody>
           </table>

@@ -119,6 +119,7 @@ public final class Lexer {
             java.util.Map.entry("table", Token.Type.TABLE),
             java.util.Map.entry("drop", Token.Type.DROP),
             java.util.Map.entry("index", Token.Type.INDEX),
+            java.util.Map.entry("unique", Token.Type.UNIQUE),
             java.util.Map.entry("primary", Token.Type.PRIMARY),
             java.util.Map.entry("key", Token.Type.KEY),
             java.util.Map.entry("exists", Token.Type.EXISTS),

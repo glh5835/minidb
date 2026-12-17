@@ -142,7 +142,7 @@ public final class LabService {
                 seed.append(", (").append(i).append(", 'user").append(i).append("', ").append(i * 10).append(')');
             ex.execute(seed.toString());
             // 行级锁实验需要点查走 IndexScan（只锁命中行），故建索引
-            ex.execute("CREATE INDEX idx_account_id ON account(id)");
+            ex.execute("CREATE UNIQUE INDEX idx_account_id ON account(id)");
             lab = new TxnLab(e.path.toString(), e);
             txnLabs.put("txn", lab);
         } catch (RuntimeException ex) {
@@ -653,7 +653,7 @@ public final class LabService {
                 sb.append("(").append(i).append(", 'value-").append(i).append("')");
             }
             ex.execute(sb.toString());
-            ex.execute("CREATE INDEX idx_bp_id ON bp_demo(id)");
+            ex.execute("CREATE UNIQUE INDEX idx_bp_id ON bp_demo(id)");
         } catch (RuntimeException ex) {
             registry.release(e);
             throw ex;
@@ -762,7 +762,7 @@ public final class LabService {
             }
             var seq = measureLookups(ex, workload, warmup, "SeqScan（无索引）");
             data.put("planSeqScan", ex.explain(PERF_LOOKUP + "1"));
-            ex.execute("CREATE INDEX idx_perf_id ON perf_t(id)");
+            ex.execute("CREATE UNIQUE INDEX idx_perf_id ON perf_t(id)");
             var idx = measureLookups(ex, workload, warmup, "IndexScan（B+ 树索引 idx_perf_id）");
             data.put("planIndexScan", ex.explain(PERF_LOOKUP + "1"));
             data.put("results", List.of(seq, idx));

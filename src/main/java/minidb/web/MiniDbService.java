@@ -224,7 +224,7 @@ public final class MiniDbService {
                     INSERT INTO score VALUES
                     (1, 101, 88.5), (2, 101, 92.0), (3, 102, 76.5),
                     (4, 102, 65.0), (5, 103, 84.0), (6, 103, 58.5)"""));
-            inKernel(s, () -> ex.execute("CREATE INDEX idx_student_id ON student(id)"));
+            inKernel(s, () -> ex.execute("CREATE UNIQUE INDEX idx_student_id ON student(id)"));
             inKernel(s, () -> ex.execute("CREATE INDEX idx_student_name ON student(name)"));
             inKernel(s, () -> ex.execute("CREATE INDEX idx_score_student ON score(student_id)"));
         } catch (RuntimeException ex2) {
@@ -259,7 +259,7 @@ public final class MiniDbService {
             List<Map<String, Object>> idx = new ArrayList<>();
             for (Database.IndexEntry ie : d.indexesFor(name)) {
                 idx.add(Map.of("name", ie.meta().name(), "column", ie.meta().column(),
-                        "keyType", ie.meta().keyType()));
+                        "keyType", ie.meta().keyType(), "unique", ie.meta().unique()));
             }
             m.put("indexes", idx);
             out.add(m);
@@ -715,6 +715,7 @@ public final class MiniDbService {
             m.put("table", ie.tableName());
             m.put("column", ie.meta().column());
             m.put("keyType", ie.meta().keyType());
+            m.put("unique", ie.meta().unique());
             m.put("rootPage", ie.meta().rootPage());
             var stats = inKernel(s, () -> ie.tree().stats());
             m.put("height", stats.height());
@@ -739,7 +740,10 @@ public final class MiniDbService {
         String column = Json.str(body, "column", "").trim();
         if (name.isEmpty() || table.isEmpty() || column.isEmpty())
             throw new Api.ApiException("VALIDATION_ERROR", "需要 name / table / column");
-        return executeSql(s, "CREATE INDEX " + name + " ON " + table + "(" + column + ")",
+        Object u = body.get("unique");
+        boolean unique = u instanceof Boolean b ? b : u != null && Boolean.parseBoolean(String.valueOf(u));
+        return executeSql(s, "CREATE " + (unique ? "UNIQUE " : "") + "INDEX " + name
+                        + " ON " + table + "(" + column + ")",
                 null, MAX_RESULT_ROWS, false);
     }
 
@@ -750,8 +754,10 @@ public final class MiniDbService {
     /** B+ 树结构快照（真实内核，前端只做 Snapshot → SVG）。 */
     public Map<String, Object> btreeSnapshot(WebSession s, String indexName) {
         Database d = db(s);
+        var meta = inKernel(s, () -> indexMetaOf(d, indexName));
         long t0 = System.nanoTime();
-        var snap = inKernel(s, () -> d.getIndex(indexName).snapshot(keyTypeOf(d, indexName)));
+        var snap = inKernel(s, () -> d.getIndex(indexName)
+                .snapshot(meta.keyType(), meta.unique()));
         long elapsed = (System.nanoTime() - t0) / 1_000_000;
         List<Map<String, Object>> nodes = new ArrayList<>(snap.nodes().size());
         for (var n : snap.nodes()) {
@@ -771,15 +777,16 @@ public final class MiniDbService {
         data.put("root", snap.rootPage());
         data.put("height", snap.height());
         data.put("stringKeys", snap.keyType() == 1);
+        data.put("unique", meta.unique());
         data.put("nodes", nodes);
         data.put("elapsedMs", elapsed);
         return data;
     }
 
-    private String keyTypeOf(Database d, String indexName) {
+    private minidb.storage.IndexMeta indexMetaOf(Database d, String indexName) {
         for (String t : d.tableNames())
             for (Database.IndexEntry ie : d.indexesFor(t))
-                if (ie.meta().name().equalsIgnoreCase(indexName)) return ie.meta().keyType();
+                if (ie.meta().name().equalsIgnoreCase(indexName)) return ie.meta();
         throw new MiniDbException(MiniDbException.Code.CATALOG, "索引不存在: " + indexName);
     }
 

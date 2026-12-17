@@ -126,7 +126,7 @@ function IndexWorkspace() {
                     <span className="index-object-mark"><StudioIcon name="key" /></span>
                     <span className="index-object-main">
                       <strong className="mono" title={index.name}>{index.name}</strong>
-                      <span title={index.table + '.' + index.column}>{index.table}.{index.column} · {indexKeyType(index.keyType)}</span>
+                      <span title={index.table + '.' + index.column}>{index.table}.{index.column} · {indexKeyType(index.keyType)} · {index.unique ? '唯一' : '非唯一'}</span>
                       <span>高 {index.height} · {index.totalKeys} 键</span>
                     </span>
                   </button>
@@ -165,6 +165,7 @@ function CreateIndexModal({ onClose, onDone }: { onClose: () => void; onDone: (n
   const [name, setName] = useState('')
   const [table, setTable] = useState(tables[0]?.name ?? '')
   const [column, setColumn] = useState('')
+  const [unique, setUnique] = useState(false)
   const [revision, setRevision] = useState(0)
   const [response, setResponse] = useState<{ table: string; revision: number; result: ReadResult<SchemaInfo> } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -182,9 +183,10 @@ function CreateIndexModal({ onClose, onDone }: { onClose: () => void; onDone: (n
   }, [table, revision])
 
   const schemaResult = response?.table === table && response.revision === revision ? response.result : null
+  const varcharLimit = unique ? 255 : 246
   const eligible = schemaResult && 'data' in schemaResult ? schemaResult.data.columns.filter((entry) =>
     entry.type === 'INT' || entry.type === 'BIGINT' ||
-      (entry.type === 'VARCHAR' && entry.maxLength !== null && entry.maxLength > 0 && entry.maxLength <= 255),
+      (entry.type === 'VARCHAR' && entry.maxLength !== null && entry.maxLength > 0 && entry.maxLength <= varcharLimit),
   ) : []
   const selectedColumn = eligible.find((entry) => entry.name === column) ?? eligible[0]
 
@@ -194,7 +196,7 @@ function CreateIndexModal({ onClose, onDone }: { onClose: () => void; onDone: (n
     setBusy(true)
     try {
       const indexName = name.trim()
-      await api.createIndex(indexName, table, selectedColumn.name)
+      await api.createIndex(indexName, table, selectedColumn.name, unique)
       notify('索引 ' + indexName + ' 已创建', 'success')
       onDone(indexName)
     } catch (error) {
@@ -221,8 +223,10 @@ function CreateIndexModal({ onClose, onDone }: { onClose: () => void; onDone: (n
               <option value="">{!schemaResult ? '正在读取列…' : '没有可用列'}</option>
             )}
           </select></label>
+          <label><span>唯一</span><input type="checkbox" checked={unique} disabled={busy}
+            onChange={(event) => { setUnique(event.target.checked); setColumn(''); setError(null) }} /></label>
         </div>
-        <p className="index-create-note">索引键支持 INT、BIGINT 和 VARCHAR（列声明长度不超过 255 字节）。同一列的重复值会导致建索引失败。</p>
+        <p className="index-create-note">索引键支持 INT、BIGINT 和 VARCHAR（非唯一索引列声明长度 ≤246 字节，唯一索引 ≤255 字节）。默认非唯一；唯一索引遇到重复值会失败。</p>
         {schemaResult && 'error' in schemaResult && (
           <div role="alert"><ErrorBox error={schemaResult.error} />
             <button className="btn small" type="button" onClick={() => setRevision((current) => current + 1)}>重试读取列</button>

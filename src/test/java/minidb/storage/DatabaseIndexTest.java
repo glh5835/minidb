@@ -50,6 +50,7 @@ class DatabaseIndexTest {
         }
         try (Database d = db("b.db", 128)) {
             assertEquals(List.of("idx_id"), d.indexNames());
+            assertTrue(d.indexesFor("emp").get(0).meta().unique(), "旧编码 0/1 重开后仍为唯一索引");
             BPlusTree tree = d.getIndex("idx_id");
             assertEquals(500, tree.stats().totalKeys());
             assertEquals(new Rid(3, 42), tree.search(42));

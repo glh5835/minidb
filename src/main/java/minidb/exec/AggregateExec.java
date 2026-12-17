@@ -168,55 +168,32 @@ final class GroupByExec implements ExecOp {
     }
 }
 
-/** 通过 B+ 树索引取行（范围由优化器给出）。 */
+/** 通过 B+ 树索引取行（字节键范围由优化器/IndexKeys 给出；唯一/非唯一索引统一入口）。 */
 final class IndexScanExec implements ExecOp {
     private final Table table;
     private final String alias;
     private final BPlusTree tree;
-    private final boolean stringKeys;
-    private final long lFrom;
-    private final long lTo;
-    private final String sFrom;
-    private final String sTo;
+    private final byte[] fromKey;
+    private final byte[] toKey;
     private final boolean fromInc;
     private final boolean toInc;
     private Iterator<Rid> rids;
     private Rid currentRid;
 
     IndexScanExec(Table table, String alias, BPlusTree tree,
-                  long from, boolean fromInc, long to, boolean toInc) {
+                  byte[] from, boolean fromInc, byte[] to, boolean toInc) {
         this.table = table;
         this.alias = alias;
         this.tree = tree;
-        this.stringKeys = false;
-        this.lFrom = from;
-        this.lTo = to;
-        this.sFrom = null;
-        this.sTo = null;
-        this.fromInc = fromInc;
-        this.toInc = toInc;
-    }
-
-    /** VARCHAR 索引扫描：from/to 为 null 表示无界。 */
-    IndexScanExec(Table table, String alias, BPlusTree tree,
-                  String from, boolean fromInc, String to, boolean toInc) {
-        this.table = table;
-        this.alias = alias;
-        this.tree = tree;
-        this.stringKeys = true;
-        this.lFrom = 0;
-        this.lTo = 0;
-        this.sFrom = from;
-        this.sTo = to;
+        this.fromKey = from;
+        this.toKey = to;
         this.fromInc = fromInc;
         this.toInc = toInc;
     }
 
     @Override
     public void open() {
-        rids = (stringKeys
-                ? tree.rangeScan(sFrom, fromInc, sTo, toInc)
-                : tree.rangeScan(lFrom, fromInc, lTo, toInc)).iterator();
+        rids = tree.rangeScanBytes(fromKey, fromInc, toKey, toInc).iterator();
     }
 
     @Override

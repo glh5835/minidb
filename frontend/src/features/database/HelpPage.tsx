@@ -153,7 +153,8 @@ function HelpReferences() {
           <pre className="code"><code>{`-- DDL（不支持事务回滚）
 CREATE TABLE t (id INT, name VARCHAR(50), big BIGINT, score DOUBLE);
 DROP TABLE t;
-CREATE INDEX idx_name ON t(column);
+CREATE INDEX idx_name ON t(name);          -- 默认非唯一
+CREATE UNIQUE INDEX idx_id ON t(id);       -- 唯一索引（重复键拒绝）
 DROP INDEX idx_name;
 
 -- DML

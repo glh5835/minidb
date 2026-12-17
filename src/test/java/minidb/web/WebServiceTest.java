@@ -246,7 +246,7 @@ class WebServiceTest {
     void uniqueIndexViolationCode() {
         execOne("CREATE TABLE uniq_t (id INT, name VARCHAR(20))");
         execOne("INSERT INTO uniq_t VALUES (1, 'a')");
-        execOne("CREATE INDEX idx_uniq ON uniq_t(id)");
+        execOne("CREATE UNIQUE INDEX idx_uniq ON uniq_t(id)");
         Map<String, Object> st = execOne("INSERT INTO uniq_t VALUES (1, 'dup')");
         assertFalse((Boolean) st.get("success"));
         assertEquals("UNIQUE_CONSTRAINT_VIOLATION", map(st.get("error")).get("code"));

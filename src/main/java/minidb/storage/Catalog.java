@@ -82,9 +82,12 @@ public final class Catalog {
                 int cnLen = Bytes.getShort(all, off); off += 2;
                 String colName = str(all, off, cnLen); off += cnLen;
                 int root = Bytes.getInt(all, off); off += 4;
-                boolean strKey = all[off] == 1; off += 1;
+                // 兼容旧目录：bit0=STR，bit1=非唯一；旧文件只写 0/1，天然视为唯一索引
+                int flags = all[off] & 0xFF; off += 1;
+                boolean strKey = (flags & 1) != 0;
+                boolean unique = (flags & 2) == 0;
                 idx.add(new IndexMeta(idxName, colName, root,
-                        strKey ? IndexMeta.KEY_STRING : IndexMeta.KEY_LONG));
+                        strKey ? IndexMeta.KEY_STRING : IndexMeta.KEY_LONG, unique));
             }
             out.add(new Entry(name, schema, firstPage, idx));
         }
@@ -154,8 +157,8 @@ public final class Catalog {
             Bytes.putShort(part, 2 + in.length, (short) cn.length);
             System.arraycopy(cn, 0, part, 4 + in.length, cn.length);
             Bytes.putInt(part, 4 + in.length + cn.length, im.rootPage());
-            part[8 + in.length + cn.length] =
-                    (byte) (IndexMeta.KEY_STRING.equals(im.keyType()) ? 1 : 0);
+            part[8 + in.length + cn.length] = (byte) ((IndexMeta.isStringKey(im.keyType()) ? 1 : 0)
+                    | (im.unique() ? 0 : 2));
             idxParts.add(part);
             idxTotal += part.length;
         }

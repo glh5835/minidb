@@ -38,7 +38,7 @@ export interface TableInfo {
   rowCount: number
   pageCount: number
   fixedLength: boolean
-  indexes: { name: string; column: string; keyType: string }[]
+  indexes: { name: string; column: string; keyType: string; unique: boolean }[]
 }
 
 export interface ColumnInfo {
@@ -103,6 +103,7 @@ export interface IndexInfo {
   table: string
   column: string
   keyType: string
+  unique: boolean
   rootPage: number
   height: number
   leafNodes: number

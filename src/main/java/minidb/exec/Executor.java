@@ -126,7 +126,7 @@ public final class Executor implements Expressions.Binder {
             return message("表 " + d.table() + " 已删除");
         }
         if (stmt instanceof Ast.CreateIndexStmt c) {
-            db.createIndex(c.index(), c.table(), c.column());
+            db.createIndex(c.index(), c.table(), c.column(), c.unique());
             return message("索引 " + c.index() + " 已创建");
         }
         if (stmt instanceof Ast.DropIndexStmt d) {
@@ -244,8 +244,9 @@ public final class Executor implements Expressions.Binder {
                         .eval(new Object[0]);
                 values[i] = coerce(v, schema.columns().get(i));
             }
+            validateIndexesOnInsert(ins.table(), values, schema);
             Rid rid = insertWithLog(s, t, values);
-            maintainIndexesOnInsert(ins.table(), rid, values, schema);
+            maintainIndexesOnInsert(ins.table(), rid, values, schema, s);
             count++;
         }
         return message(count + " 行已插入");
@@ -276,10 +277,7 @@ public final class Executor implements Expressions.Binder {
         if (s != null) {
             s.lockRow(table, rid, false);
             s.undoActions.add(() -> {
-                if (rowExists(t, rid)) {
-                    t.delete(rid);
-                    indexDelete(table, values);
-                }
+                if (rowExists(t, rid)) t.delete(rid);
             });
         }
         return rid;
@@ -294,10 +292,34 @@ public final class Executor implements Expressions.Binder {
         }
     }
 
-    private void indexDelete(String table, Object[] row) {
+    private static MiniDbException uniqueViolation(Database.IndexEntry ie, Object value) {
+        return new MiniDbException(MiniDbException.Code.UNIQUE,
+                "唯一索引 " + ie.meta().name() + " 要求列 " + ie.meta().column()
+                        + " 的值唯一，重复值: " + value);
+    }
+
+    /** 改行前校验：所有索引键可编码，且唯一索引新值未被其他行占用。 */
+    private void validateIndexesOnInsert(String table, Object[] values, Schema schema) {
         for (Database.IndexEntry ie : db.indexesFor(table)) {
-            int ci = db.getTable(table).schema().columnIndex(ie.meta().column());
-            IndexKeys.delete(ie.tree(), ie.meta().keyType(), row[ci]);
+            int ci = schema.columnIndex(ie.meta().column());
+            IndexKeys.validate(ie.meta(), values[ci]);
+            if (ie.meta().unique() && values[ci] != null
+                    && IndexKeys.search(ie.tree(), ie.meta(), values[ci]) != null)
+                throw uniqueViolation(ie, values[ci]);
+        }
+    }
+
+    /** 改行前校验：编码合法性（长度/类型）+ 唯一索引冲突（排除当前行自身）。 */
+    private void validateIndexesOnUpdate(String table, Schema schema, Rid rid,
+                                         Object[] old, Object[] updated) {
+        for (Database.IndexEntry ie : db.indexesFor(table)) {
+            int ci = schema.columnIndex(ie.meta().column());
+            IndexKeys.validate(ie.meta(), updated[ci]);
+            if (ie.meta().unique() && updated[ci] != null) {
+                Rid existing = IndexKeys.search(ie.tree(), ie.meta(), updated[ci]);
+                if (existing != null && !existing.equals(rid))
+                    throw uniqueViolation(ie, updated[ci]);
+            }
         }
     }
 
@@ -307,20 +329,42 @@ public final class Executor implements Expressions.Binder {
         return m;
     }
 
-    private void maintainIndexesOnInsert(String table, Rid rid, Object[] values, Schema schema) {
-        for (Database.IndexEntry ie : db.indexesFor(table)) {
-            int ci = schema.columnIndex(ie.meta().column());
-            if (!IndexKeys.insert(ie.tree(), ie.meta().keyType(), values[ci], rid))
-                throw new MiniDbException(MiniDbException.Code.UNIQUE,
-                        "唯一索引 " + ie.meta().name() + " 要求列 " + ie.meta().column()
-                                + " 的值唯一，重复值: " + values[ci]);
+    /** 行已落盘后维护索引；失败只清理本次实际插入的索引项，不碰其他行的索引。 */
+    private void maintainIndexesOnInsert(String table, Rid rid, Object[] values, Schema schema,
+                                         TxnSession s) {
+        List<Database.IndexEntry> inserted = new ArrayList<>();
+        try {
+            for (Database.IndexEntry ie : db.indexesFor(table)) {
+                int ci = schema.columnIndex(ie.meta().column());
+                boolean ok = IndexKeys.insert(ie.tree(), ie.meta(), values[ci], rid);
+                if (!ok) {
+                    if (ie.meta().unique()) throw uniqueViolation(ie, values[ci]);
+                    continue;
+                }
+                inserted.add(ie);
+            }
+        } catch (RuntimeException e) {
+            for (Database.IndexEntry ie : inserted) {
+                int ci = schema.columnIndex(ie.meta().column());
+                IndexKeys.delete(ie.tree(), ie.meta(), values[ci], rid);
+            }
+            throw e;
+        }
+        if (s != null) {
+            s.undoActions.add(() -> {
+                if (!rowExists(db.getTable(table), rid)) return;
+                for (Database.IndexEntry ie : inserted) {
+                    int ci = schema.columnIndex(ie.meta().column());
+                    IndexKeys.delete(ie.tree(), ie.meta(), values[ci], rid);
+                }
+            });
         }
     }
 
     private void maintainIndexesOnDelete(String table, Rid rid, Object[] values, Schema schema) {
         for (Database.IndexEntry ie : db.indexesFor(table)) {
             int ci = schema.columnIndex(ie.meta().column());
-            IndexKeys.delete(ie.tree(), ie.meta().keyType(), values[ci]);
+            IndexKeys.delete(ie.tree(), ie.meta(), values[ci], rid);
         }
     }
 
@@ -408,6 +452,7 @@ public final class Executor implements Expressions.Binder {
      */
     private Rid applyRowUpdate(TxnSession s, String tableName, Table t, Schema schema,
                                Rid rid, Object[] old, Object[] updated) {
+        validateIndexesOnUpdate(tableName, schema, rid, old, updated);
         boolean migrated = false;
         Rid newRid = rid;
         db.engine().pool().beginLogCritical();
@@ -435,18 +480,16 @@ public final class Executor implements Expressions.Binder {
         }
         for (Database.IndexEntry ie : db.indexesFor(tableName)) {
             int ci = schema.columnIndex(ie.meta().column());
-            // 索引列值未变时不动索引（避免并发下同键删/插窗口让其他事务的索引扫描漏行）
-            if (!IndexKeys.sameValue(ie.meta().keyType(), old[ci], updated[ci])) {
-                IndexKeys.delete(ie.tree(), ie.meta().keyType(), old[ci]);
+            // VarTable 迁移时 RID 变化，即使值未变也必须搬移索引条目
+            if (!IndexKeys.sameValue(ie.meta().keyType(), old[ci], updated[ci]) || migrated) {
+                IndexKeys.delete(ie.tree(), ie.meta(), old[ci], rid);
             }
         }
         for (Database.IndexEntry ie : db.indexesFor(tableName)) {
             int ci = schema.columnIndex(ie.meta().column());
-            if (!IndexKeys.sameValue(ie.meta().keyType(), old[ci], updated[ci])) {
-                if (!IndexKeys.insert(ie.tree(), ie.meta().keyType(), updated[ci], newRid))
-                    throw new MiniDbException(MiniDbException.Code.UNIQUE,
-                            "唯一索引 " + ie.meta().name() + " 要求列 " + ie.meta().column()
-                                    + " 的值唯一，重复值: " + updated[ci]);
+            if (!IndexKeys.sameValue(ie.meta().keyType(), old[ci], updated[ci]) || migrated) {
+                boolean ok = IndexKeys.insert(ie.tree(), ie.meta(), updated[ci], newRid);
+                if (!ok && ie.meta().unique()) throw uniqueViolation(ie, updated[ci]);
             }
         }
         final Rid undoRid = newRid;
@@ -456,8 +499,8 @@ public final class Executor implements Expressions.Binder {
                     Rid back = t.update(undoRid, old);
                     for (Database.IndexEntry ie : db.indexesFor(tableName)) {
                         int ci = schema.columnIndex(ie.meta().column());
-                        IndexKeys.delete(ie.tree(), ie.meta().keyType(), updated[ci]);
-                        IndexKeys.insert(ie.tree(), ie.meta().keyType(), old[ci], back);
+                        IndexKeys.delete(ie.tree(), ie.meta(), updated[ci], undoRid);
+                        IndexKeys.insert(ie.tree(), ie.meta(), old[ci], back);
                     }
                 }
             });
@@ -515,7 +558,7 @@ public final class Executor implements Expressions.Binder {
                     t.restoreAt(rid, old);
                     for (Database.IndexEntry ie : db.indexesFor(tableName)) {
                         int ci = t.schema().columnIndex(ie.meta().column());
-                        IndexKeys.insert(ie.tree(), ie.meta().keyType(), old[ci], rid);
+                        IndexKeys.insert(ie.tree(), ie.meta(), old[ci], rid);
                     }
                 }
             });
@@ -627,8 +670,9 @@ public final class Executor implements Expressions.Binder {
         boolean auto = session == null;
         TxnSession s = auto ? begin(TxnSession.Isolation.READ_COMMITTED, false) : session;
         try {
+            validateIndexesOnInsert(table, coerced, schema);
             Rid rid = insertWithLog(s, t, coerced);
-            maintainIndexesOnInsert(table, rid, coerced, schema);
+            maintainIndexesOnInsert(table, rid, coerced, schema, s);
             if (auto) commit(s);
             return rid;
         } catch (RuntimeException e) {
@@ -775,8 +819,10 @@ public final class Executor implements Expressions.Binder {
             else joinPreds.add(c);
         }
         for (Ast.Expr c : conjuncts) {
-            String sole = from.hasLeft ? null : soleTable(c, from);
-            if (sole != null) byTable(from, sole).add(c);
+            String sole = soleTable(c, from);
+            // LEFT JOIN：仅非空扩边（left-preserved 侧）可安全下推；右表谓词留到 join 后过滤
+            if (sole != null && (!from.hasLeft || canPushWhere(s.from(), sole, true)))
+                byTable(from, sole).add(c);
             else joinPreds.add(c);
         }
         // 子查询在连接谓词中不支持参与重排：包含子查询的谓词放到 join 后过滤
@@ -807,6 +853,21 @@ public final class Executor implements Expressions.Binder {
         for (RelInfo r : from.rels)
             if (r.alias.equals(alias)) return r.preds;
         throw new MiniDbException(MiniDbException.Code.EXEC, "内部错误：无表 " + alias);
+    }
+
+    /**
+     * WHERE 谓词能否下推到该表的基表扫描：只有穿过 INNER JOIN 或处于 LEFT JOIN 左侧
+     * （非空扩边）才安全；任意一层处于 LEFT JOIN 右侧则必须留在 join 后过滤。
+     */
+    private static boolean canPushWhere(Ast.TableRef ref, String alias, boolean nonNullable) {
+        if (ref instanceof Ast.NamedTable nt) {
+            String a = nt.alias() != null ? nt.alias() : nt.name();
+            return nonNullable && a.equalsIgnoreCase(alias);
+        }
+        Ast.Join j = (Ast.Join) ref;
+        if (canPushWhere(j.left(), alias, nonNullable)) return true;
+        boolean rightNonNullable = nonNullable && !"LEFT".equals(j.type());
+        return canPushWhere(j.right(), alias, rightNonNullable);
     }
 
     // ---------------- FROM 展平 ----------------
@@ -952,15 +1013,29 @@ public final class Executor implements Expressions.Binder {
                 inc[1] = true;
                 eq.put(ir.column, true);
             } else {
-                int cFrom = cmpBound(ir.from, b[0]);
-                if (cFrom > 0 || (cFrom == 0 && !ir.fromInc)) {
-                    b[0] = ir.from;
-                    inc[0] = ir.fromInc;
+                if (ir.from != null) {
+                    if (b[0] == null) {
+                        b[0] = ir.from;
+                        inc[0] = ir.fromInc;
+                    } else {
+                        int cFrom = cmpBound(ir.from, b[0]);
+                        if (cFrom > 0 || (cFrom == 0 && !ir.fromInc)) {
+                            b[0] = ir.from;
+                            inc[0] = ir.fromInc;
+                        }
+                    }
                 }
-                int cTo = cmpBound(ir.to, b[1]);
-                if (cTo < 0 || (cTo == 0 && !ir.toInc)) {
-                    b[1] = ir.to;
-                    inc[1] = ir.toInc;
+                if (ir.to != null) {
+                    if (b[1] == null) {
+                        b[1] = ir.to;
+                        inc[1] = ir.toInc;
+                    } else {
+                        int cTo = cmpBound(ir.to, b[1]);
+                        if (cTo < 0 || (cTo == 0 && !ir.toInc)) {
+                            b[1] = ir.to;
+                            inc[1] = ir.toInc;
+                        }
+                    }
                 }
                 eq.putIfAbsent(ir.column, false);
             }
@@ -989,20 +1064,25 @@ public final class Executor implements Expressions.Binder {
             }
         }
         if (bestCol != null && bestRows < r.baseRows * 0.5) {
-            consumed.addAll(byCol.get(bestCol));
-            r.preds.removeAll(consumed); // 已被索引覆盖
             Object[] b = bounds.get(bestCol);
             boolean[] inc = incs.get(bestCol);
-            ScanChoice choice;
-            if (bestIdx.meta().keyType().equals(minidb.storage.IndexMeta.KEY_STRING)) {
-                String lo = (String) b[0], hi = (String) b[1];
-                choice = new ScanChoice(new IndexScanExec(r.t, r.alias, bestIdx.tree(),
-                        lo, inc[0], hi, inc[1]), bestRows);
-            } else {
-                choice = new ScanChoice(new IndexScanExec(r.t, r.alias, bestIdx.tree(),
-                        (Long) b[0], inc[0], (Long) b[1], inc[1]), bestRows);
+            boolean usable = true;
+            for (Object bound : b) {
+                if (bound == null) continue;
+                try {
+                    IndexKeys.validate(bestIdx.meta(), bound);
+                } catch (MiniDbException e) {
+                    usable = false; // 超出该索引键域（如非唯一字符串含 NUL/超长）→ 退回全表扫描
+                    break;
+                }
             }
-            return choice;
+            if (usable) {
+                consumed.addAll(byCol.get(bestCol));
+                r.preds.removeAll(consumed); // 已被索引覆盖
+                IndexKeys.KeyRange kr = IndexKeys.range(bestIdx.meta(), b[0], inc[0], b[1], inc[1]);
+                return new ScanChoice(new IndexScanExec(r.t, r.alias, bestIdx.tree(),
+                        kr.from(), kr.fromInc(), kr.to(), kr.toInc()), bestRows);
+            }
         }
         return new ScanChoice(new ScanExec(r.t, r.alias), r.baseRows);
     }
@@ -1019,11 +1099,10 @@ public final class Executor implements Expressions.Binder {
     /** 界比较：数值按 long；字符串按 compareTo；null 视为字符串无界端（最小/最大）。 */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static int cmpBound(Object a, Object b) {
-        if (a instanceof String || b instanceof String) {
-            if (a == null) return b == null ? 0 : -1;
-            if (b == null) return 1;
+        if (a == null) return b == null ? 0 : -1; // null = 无下界
+        if (b == null) return 1;                  // null = 无上界
+        if (a instanceof String || b instanceof String)
             return ((Comparable) a).compareTo(b);
-        }
         return Long.compare(((Number) a).longValue(), ((Number) b).longValue());
     }
 
